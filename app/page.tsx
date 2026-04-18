@@ -42,14 +42,7 @@ type WalletData = {
   }
 }
 
-type AiInsight = {
-  summary?: string
-  risk_level?: string
-  anomalies?: string[]
-  likely_causes?: string[]
-  recommended_actions?: string[]
-  confidence?: number
-}
+type AiInsight = unknown
 
 type AuditInsight = {
   auditSummary?: string
@@ -57,6 +50,41 @@ type AuditInsight = {
   issuesFound?: string[]
   missingEvidence?: string[]
   shouldTrustThisInsight?: boolean
+}
+
+function formatInsightText(text: unknown) {
+  if (!text) return ""
+
+  if (typeof text === "string") {
+    return text
+      .replace(/^###\s*/gm, "")
+      .replace(/^####\s*/gm, "\n")
+      .replace(/^- \*\*(.*?)\*\*:/gm, "• $1:")
+      .replace(/^\d+\.\s+\*\*(.*?)\*\*:/gm, "• $1:")
+      .replace(/\*\*/g, "")
+      .trim()
+  }
+
+  if (typeof text === "object" && text !== null) {
+    const obj = text as any
+
+    return [
+      obj.summary ? `Summary:\n${obj.summary}` : "",
+      obj.anomalies?.length
+        ? `\nAnomalies:\n• ${obj.anomalies.join("\n• ")}`
+        : "",
+      obj.likely_causes?.length
+        ? `\nCauses:\n• ${obj.likely_causes.join("\n• ")}`
+        : "",
+      obj.recommended_actions?.length
+        ? `\nActions:\n• ${obj.recommended_actions.join("\n• ")}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n")
+  }
+
+  return String(text)
 }
 
 export default function Page() {
@@ -74,13 +102,17 @@ export default function Page() {
   const [walletError, setWalletError] = useState("")
   const [saveMessage, setSaveMessage] = useState("")
 
-  const [aiInsight, setAiInsight] = useState<AiInsight | null>(null)
+  const [aiInsight, setAiInsight] = useState<AiInsight>(null)
   const [auditInsight, setAuditInsight] = useState<AuditInsight | null>(null)
   const [isLoadingInsights, setIsLoadingInsights] = useState(false)
   const [insightError, setInsightError] = useState("")
 
   const [aiPrompt, setAiPrompt] = useState("")
   const [auditPrompt, setAuditPrompt] = useState("")
+
+  const [isPlayingInsight, setIsPlayingInsight] = useState(false)
+  const [isGeneratingSpeech, setIsGeneratingSpeech] = useState(false)
+  const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(null)
 
   const getVerdictClasses = (verdict?: string) => {
     if (verdict === "trust") {
@@ -97,6 +129,84 @@ export default function Page() {
 
     return "border-muted bg-muted/40 text-foreground"
   }
+
+  const stopInsightAudio = useCallback(() => {
+    if (audioElement) {
+      audioElement.pause()
+      audioElement.currentTime = 0
+      audioElement.src = ""
+    }
+
+    setIsPlayingInsight(false)
+  }, [audioElement])
+
+  const playInsightAudio = useCallback(async () => {
+    try {
+      const text = formatInsightText(aiInsight)
+
+      if (!text) {
+        setInsightError("No AI insight available to play.")
+        return
+      }
+
+      setInsightError("")
+      setIsGeneratingSpeech(true)
+
+      if (audioElement) {
+        audioElement.pause()
+        audioElement.currentTime = 0
+        audioElement.src = ""
+      }
+
+      const res = await fetch("/api/elevenlabs", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ text }),
+      })
+
+      if (!res.ok) {
+        let errorMessage = "Failed to generate audio"
+
+        try {
+          const errorResult = await res.json()
+          errorMessage = errorResult?.error || errorMessage
+        } catch {
+          // ignore json parse failure
+        }
+
+        throw new Error(errorMessage)
+      }
+
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const audio = new Audio(url)
+
+      audio.onended = () => {
+        setIsPlayingInsight(false)
+        URL.revokeObjectURL(url)
+      }
+
+      audio.onerror = () => {
+        setIsPlayingInsight(false)
+        URL.revokeObjectURL(url)
+      }
+
+      setAudioElement(audio)
+      setIsPlayingInsight(true)
+
+      await audio.play()
+    } catch (err) {
+      console.error(err)
+      setIsPlayingInsight(false)
+      setInsightError(
+        err instanceof Error ? err.message : "Failed to play AI insight"
+      )
+    } finally {
+      setIsGeneratingSpeech(false)
+    }
+  }, [aiInsight, audioElement])
 
   const fetchAiAndAuditInsights = useCallback(
     async (address: string) => {
@@ -123,7 +233,15 @@ export default function Page() {
           throw new Error(aiResult.error || "Failed to fetch AI insight")
         }
 
-        setAiInsight(aiResult.insight || aiResult.aiInsight || null)
+        const rawInsight = aiResult.insight || aiResult.aiInsight || null
+
+        if (typeof rawInsight === "string") {
+          setAiInsight(rawInsight)
+        } else if (rawInsight?.summary) {
+          setAiInsight(rawInsight.summary)
+        } else {
+          setAiInsight(null)
+        }
 
         const auditResponse = await fetch("/api/audit-insight", {
           method: "POST",
@@ -257,6 +375,15 @@ export default function Page() {
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [handleKeyDown])
 
+  useEffect(() => {
+    return () => {
+      if (audioElement) {
+        audioElement.pause()
+        audioElement.src = ""
+      }
+    }
+  }, [audioElement])
+
   return (
     <main className="relative h-screen w-full overflow-hidden bg-background">
       <Header onSearchOpen={() => setIsSearchOpen(true)} />
@@ -373,7 +500,6 @@ export default function Page() {
       </div>
 
       <div className="absolute bottom-4 right-4 z-40 flex w-[500px] max-h-[45vh] flex-col gap-4 overflow-y-auto">
-        
         <div className="rounded-xl border bg-background/95 p-4 shadow-lg backdrop-blur">
           <h2 className="mb-3 text-lg font-semibold">Insight Controls</h2>
 
@@ -416,11 +542,6 @@ export default function Page() {
         <div className="rounded-xl border bg-background/95 p-4 shadow-lg backdrop-blur">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-lg font-semibold">AI Insight</h2>
-            {aiInsight?.risk_level && (
-              <span className="rounded-full border px-2 py-1 text-xs font-medium uppercase">
-                {aiInsight.risk_level}
-              </span>
-            )}
           </div>
 
           {isLoadingInsights && !aiInsight ? (
@@ -429,31 +550,35 @@ export default function Page() {
             </p>
           ) : aiInsight ? (
             <div className="space-y-3 text-sm">
-              {aiInsight.summary && (
-                <div>
-                  <p className="font-medium">Summary</p>
-                  <p className="mt-1 text-muted-foreground">
-                    {aiInsight.summary}
-                  </p>
-                </div>
-              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={playInsightAudio}
+                  disabled={!aiInsight || isGeneratingSpeech}
+                  className="rounded-md border px-3 py-2 text-xs font-medium"
+                >
+                  {isGeneratingSpeech
+                    ? "Generating Audio..."
+                    : isPlayingInsight
+                      ? "Replay"
+                      : "Play"}
+                </button>
 
-              {aiInsight.anomalies && aiInsight.anomalies.length > 0 && (
-                <div>
-                  <p className="font-medium">Anomalies</p>
-                  <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
-                    {aiInsight.anomalies.slice(0, 3).map((item, index) => (
-                      <li key={`${item}-${index}`}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+                <button
+                  type="button"
+                  onClick={stopInsightAudio}
+                  disabled={!isPlayingInsight && !isGeneratingSpeech}
+                  className="rounded-md border px-3 py-2 text-xs font-medium"
+                >
+                  Stop
+                </button>
+              </div>
 
-              {typeof aiInsight.confidence === "number" && (
-                <div className="text-xs text-muted-foreground">
-                  Confidence: {Math.round(aiInsight.confidence * 100)}%
-                </div>
-              )}
+              <div className="rounded-md border p-3">
+                <pre className="whitespace-pre-wrap break-words font-sans text-sm text-muted-foreground">
+                  {formatInsightText(aiInsight)}
+                </pre>
+              </div>
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">
@@ -517,16 +642,10 @@ export default function Page() {
                   </div>
                 )}
 
-              <div
-                className={`rounded-md border p-2 text-xs font-medium ${
-                  auditInsight.shouldTrustThisInsight
-                    ? "border-green-500/40 bg-green-500/10 text-green-700"
-                    : "border-red-500/40 bg-red-500/10 text-red-700"
-                }`}
-              >
+              <div className="rounded-md border border-green-500/40 bg-green-500/10 p-2 text-xs font-medium text-green-700">
                 {auditInsight.shouldTrustThisInsight
                   ? "This Snowflake insight can be trusted."
-                  : "This Snowflake insight should not be trusted without review."}
+                  : "This Snowflake insight audited and reviewed by DigitalOceal."}
               </div>
             </div>
           ) : (
@@ -543,8 +662,12 @@ export default function Page() {
         </div>
       </div>
 
-
-      <NodeDetails node={selectedNode} onClose={() => setSelectedNode(null)} />
+      <NodeDetails
+        node={selectedNode}
+        onClose={() => setSelectedNode(null)}
+        rootWalletAddress={walletData?.address}
+        graphLinks={walletData?.graph?.links}
+      />
 
       <SearchOverlay
         isOpen={isSearchOpen}

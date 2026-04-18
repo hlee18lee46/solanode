@@ -91,7 +91,7 @@ export function Header({ onSearchOpen }: HeaderProps) {
             <Activity className="h-5 w-5 text-cyan" />
           </div>
           <div>
-            <h1 className="font-semibold text-foreground">Flow Viz</h1>
+            <h1 className="font-semibold text-foreground">SolaNode</h1>
             <p className="text-xs text-muted-foreground">3D Network Explorer</p>
           </div>
         </div>

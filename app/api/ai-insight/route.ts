@@ -11,7 +11,7 @@ type AiInsightRequestBody = {
 }
 
 type SnowflakeInsightRow = {
-  INSIGHT_JSON?: string
+  INSIGHT_TEXT?: string
 }
 
 type SourceMetricsRow = {
@@ -158,36 +158,25 @@ export async function POST(request: NextRequest) {
         ) AS metrics
         FROM latest_wallet
       )
-      SELECT TO_JSON(
-        AI_COMPLETE(
+      SELECT AI_COMPLETE(
+        model => ?,
+        prompt => CONCAT(
+          'You are a fintech and blockchain risk analyst. ',
+          'Analyze this wallet data and give a concise summary, risk level, anomalies, causes, and recommended next steps. ',
+          'Additional user instruction: ',
           ?,
-          CONCAT(
-            'You are a fintech and blockchain risk analyst. ',
-            'Analyze the wallet, transaction, and operational metrics below. ',
-            'Return practical AI insight for a dashboard. ',
-            'Focus on fraud risk, suspicious patterns, operational anomalies, and what the user should do next. ',
-            'Be concise and business-friendly. ',
-            'Additional user instruction: ',
-            ?,
-            '. Data: ',
-            TO_JSON(metrics)
-          ),
-          OBJECT_CONSTRUCT(
-            'temperature', 0.2,
-            'max_tokens', 500
-          ),
-          TYPE OBJECT(
-            summary STRING,
-            risk_level STRING,
-            anomalies ARRAY(STRING),
-            likely_causes ARRAY(STRING),
-            recommended_actions ARRAY(STRING),
-            confidence FLOAT
-          )
-        )
-      ) AS INSIGHT_JSON
+          '. Data: ',
+          TO_JSON(metrics)
+        ),
+        model_parameters => {
+          'temperature': 0.2,
+          'max_tokens': 400
+        }
+      ) AS INSIGHT_TEXT
       FROM prompt_data
     `
+
+    const queryStartedAt = Date.now()
 
     const insightRows = await executeAsync<SnowflakeInsightRow>(
       connection,
@@ -195,25 +184,16 @@ export async function POST(request: NextRequest) {
       [walletAddress, model, userPrompt || "No extra instruction"]
     )
 
-    if (!insightRows.length || !insightRows[0]?.INSIGHT_JSON) {
+    console.log("AI insight query duration ms:", Date.now() - queryStartedAt)
+
+    if (!insightRows.length || !insightRows[0]?.INSIGHT_TEXT) {
       return NextResponse.json(
         { error: "No wallet data found for AI insight generation" },
         { status: 404 }
       )
     }
 
-    let parsedInsight: unknown
-    try {
-      parsedInsight = JSON.parse(insightRows[0].INSIGHT_JSON)
-    } catch {
-      return NextResponse.json(
-        {
-          error: "Snowflake returned non-JSON insight output",
-          raw: insightRows[0].INSIGHT_JSON,
-        },
-        { status: 500 }
-      )
-    }
+    const parsedInsight = insightRows[0].INSIGHT_TEXT
 
     const sourceMetricsRows = await executeAsync<SourceMetricsRow>(
       connection,

@@ -8,7 +8,7 @@ const _geist = Geist({ subsets: ["latin"] })
 const _geistMono = Geist_Mono({ subsets: ["latin"] })
 
 export const metadata: Metadata = {
-  title: "Flow Viz - 3D Network Explorer",
+  title: "SolaNode - 3D Network Explorer",
   description: "3D Force-Directed Graph Visualization for Blockchain Networks",
   generator: "v0.app",
   icons: {
